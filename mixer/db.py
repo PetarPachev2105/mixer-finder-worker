@@ -55,9 +55,7 @@ WORKER = os.environ.get("WORKER_ID") or socket.gethostname()
 
 
 def conninfo() -> str:
-    """DATABASE_URL, or the DB_* settings DigitalOcean gives, or the local server."""
-    if os.environ.get("DATABASE_URL"):
-        return os.environ["DATABASE_URL"]
+    """The DB_* settings DigitalOcean gives, or DATABASE_URL, or the local server."""
     if os.environ.get("DB_HOST"):
         from psycopg.conninfo import make_conninfo
 
@@ -65,6 +63,8 @@ def conninfo() -> str:
                              user=os.environ.get("DB_USERNAME"), password=os.environ.get("DB_PASSWORD"),
                              dbname=os.environ.get("DB_DATABASE", "defaultdb"),
                              sslmode=os.environ.get("DB_SSLMODE", "require"), connect_timeout=10)
+    if os.environ.get("DATABASE_URL"):
+        return os.environ["DATABASE_URL"]
     return "postgresql:///postgres"
 
 
