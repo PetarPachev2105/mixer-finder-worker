@@ -7,7 +7,8 @@
 Jobs (table mixer_jobs, written by mixer-finder-server or tools/enqueue.py):
   analyze   {"query": link or "artist - song"} or {"upload": R2 key, "name": ...}: stems, beat grid, key,
             voice map, waves, words -> mixer/tracks/<id>/ in R2 and a row in mixer_tracks
-  words     track: words.json (faster-whisper)
+  words     track: words.json (faster-whisper), always heard again
+  any job with {"release": true} puts a held song back in the app when it succeeds
   roformer  track: the cleaner BS-RoFormer voice (vocals_rf.flac), then puzzle.json / venv.npy again
   clean     {"items": [[track, [t0, t1], lead], ...]}: cleaned voice segments (tracks/<id>/clean/*.wav)
   reanalyze track: the analysis again from the stems (after the analysis code changed)
@@ -79,6 +80,7 @@ def do_analyze(job: dict, progress) -> dict:
 def do_words(job: dict, progress) -> dict:
     tid = job["track"]
     progress("Слушам думите…")
+    puzzle.words_path(tid).unlink(missing_ok=True)  # always heard again (the language is detected each time)
     puzzle.transcribe(tid)
     store.put(puzzle.words_path(tid))
     db.bump(tid)
@@ -127,6 +129,8 @@ def run_one(kinds: list[str]) -> bool:
 
     try:
         res = DO[job["kind"]](job, progress)
+        if job["track"] and job["args"].get("release"):  # a held song is fixed: back in the app
+            db.set_status(job["track"], "ready")
         db.finish(job["id"], res)
         log(f"job {job['id']} done in {time.time() - t0:.0f}s: {res}")
     except Exception as e:

@@ -2,7 +2,8 @@
 
   python tools/enqueue.py "https://www.youtube.com/watch?v=..." "Artist - Song" ...
   python tools/enqueue.py --file links.txt          # one link or name per line
-  python tools/enqueue.py --held                    # the songs taken out of the app, analysed again
+  python tools/enqueue.py --held                    # fix the songs taken out of the app (words / analysis)
+  python tools/enqueue.py --roformer                # the cleaner RoFormer voice for every song that lacks it
 Songs already analysed (same YouTube video) are skipped by the worker in seconds.
 """
 from __future__ import annotations
@@ -20,7 +21,19 @@ def main() -> None:
     queries: list[str] = []
     if "--held" in args:
         for t in db.tracks("held"):
-            print(db.enqueue("reanalyze", t["id"]), "reanalyze", t["name"])
+            r = t["reason"] or ""
+            if r.startswith("думите"):  # words heard as Bulgarian: hear them again in their own language
+                print(db.enqueue("words", t["id"], {"release": True}), "words", t["name"])
+            elif r.startswith("не е анализирана"):
+                print(db.enqueue("reanalyze", t["id"], {"release": True}), "reanalyze", t["name"])
+            else:
+                print("left held:", r, "|", t["name"])
+        return
+    if "--roformer" in args:
+        have = {k.split("/")[2] for k in db.file_sizes(prefix="mixer/tracks/") if k.endswith("/vocals_rf.flac")}
+        for t in db.tracks("ready") + db.tracks("held"):
+            if t["id"] not in have and (t["vocal"] or t["vocal"] is None):
+                print(db.enqueue("roformer", t["id"]), "roformer", t["name"])
         return
     if "--file" in args:
         f = Path(args[args.index("--file") + 1])

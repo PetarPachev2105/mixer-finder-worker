@@ -104,6 +104,11 @@ def save_track(meta: dict, youtube: str | None = None, status: str = "ready", re
                    meta.get("bpm"), key, meter, bool((meta.get("vocal") or {}).get("present"))))
 
 
+def set_status(tid: str, status: str, reason: str | None = None) -> None:
+    with conn() as c:
+        c.execute("UPDATE mixer_tracks SET status=%s, reason=%s, rev=rev+1, updated=now() WHERE id=%s", (status, reason, tid))
+
+
 def bump(tid: str) -> None:
     with conn() as c:
         c.execute("UPDATE mixer_tracks SET rev = rev + 1, updated = now() WHERE id = %s", (tid,))
