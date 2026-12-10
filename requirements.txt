@@ -11,4 +11,4 @@ yt-dlp[default]
 boto3
 psycopg[binary]
 # voice cleaning (clean / roformer jobs); models go to MIXER_SEP/models
-audio-separator[cpu]
+audio-separator[cpu]>=0.49

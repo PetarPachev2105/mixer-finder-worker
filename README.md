@@ -52,7 +52,7 @@ cd mixer-finder-worker
 ./setup.sh
 ```
 
-`setup.sh` слага ffmpeg и Python (през brew на Mac, apt на Linux), прави `.venv`, инсталира torch
+`setup.sh` слага ffmpeg и Python 3.10+ (през brew на Mac, apt на Linux; вграденият 3.9 на Mac не става), прави `.venv`, инсталира torch
 (CUDA при NVIDIA, CPU на Linux без видеокарта, нормалния с Apple MPS на Mac), пакетите и тегли всички модели:
 Demucs, faster-whisper, BS-RoFormer, Mel-RoFormer karaoke и DeEcho-DeReverb. Накрая прави `.env`, ако го няма.
 

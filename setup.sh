@@ -13,11 +13,18 @@ if ! need ffmpeg; then
   fi
 fi
 
+# Python 3.10 or newer: on 3.9 (the Mac's built-in one) pip gets an old audio-separator without the RoFormer models
+new_enough() { "$1" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; }
 PY=""
-for p in python3.12 python3.11 python3; do need "$p" && { PY="$p"; break; }; done
+for p in python3.12 python3.11 python3.13 python3.10 python3; do need "$p" && new_enough "$p" && { PY="$p"; break; }; done
 if [[ -z "$PY" ]]; then
-  if [[ "$(uname)" == "Darwin" ]]; then brew install python@3.12 && PY=python3.12
+  if [[ "$(uname)" == "Darwin" ]]; then brew install python@3.12 && PY="$(brew --prefix)/bin/python3.12"
   else sudo apt-get install -y python3 python3-venv && PY=python3; fi
+fi
+new_enough "$PY" || { echo "Need Python 3.10 or newer, found $("$PY" -V)"; exit 1; }
+if [[ -d .venv ]] && ! new_enough .venv/bin/python; then
+  echo "Old .venv on $(.venv/bin/python -V), making it again with $("$PY" -V)"
+  rm -rf .venv
 fi
 [[ -d .venv ]] || "$PY" -m venv .venv
 .venv/bin/pip install -q --upgrade pip
