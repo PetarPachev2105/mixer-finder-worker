@@ -1,39 +1,86 @@
 # mixer-finder-worker
 
-The heavy half of the mashup app. It takes jobs from a Postgres queue, does the work and puts the results in
-Cloudflare R2. Run as many workers as you like (laptop, MacBook, a GPU droplet): each one claims jobs with
-`FOR UPDATE SKIP LOCKED`, so two never take the same job.
+Тежката част на Mixer Finder: взима задачи от опашката в Postgres, обработва песните и качва резултата в R2.
 
-| job | what it makes |
-|---|---|
-| `analyze` | YouTube link / name or an uploaded file -> stems (Demucs), beat grid, key, voice map, waves, words |
-| `words` | `words.json` (faster-whisper) |
-| `roformer` | the cleaner BS-RoFormer voice `vocals_rf.flac` |
-| `clean` | cleaned voice segments for the puzzle (`clean/*.wav`) |
-| `reanalyze` | the analysis again from the stems |
+## Идеята
 
-The app ([mixer-finder-server](../mixer-finder-server)) only reads what this writes. The contract between them:
+Mixer Finder прави машъпи: една песен (основа) свири цялата, а в паузите ѝ пее гласът на друга (гост).
+Приложението е разделено на три части, за да се скалира лесно:
 
-- R2 bucket `mixer-finder`, one folder per song: `mixer/tracks/<id>/` with `meta.json`, `puzzle.json`,
-  `wave.json`, `words.json`, `venv.npy`, `stems.json`, `vocals.flac`, `inst.flac`, `drums22.flac`, `harm22.flac`,
-  optional `vocals_rf.flac` and `clean/*.wav`.
-- Postgres tables `mixer_tracks` (one row per song, `rev` bumps on every change), `mixer_jobs` (the queue) and
-  `mixer_files` (what R2 holds). Schema in `mixer/db.py`, created on first use.
+| част | какво прави | къде върви |
+|---|---|---|
+| [mixer-finder-client](https://github.com/PetarPachev2105/mixer-finder-client) | React страниците: библиотека, двойки, пъзел | браузъра |
+| [mixer-finder-server](https://github.com/PetarPachev2105/mixer-finder-server) | API: двойки, подреждане, рендер и мастеринг на MP3 | обикновен сървър, без видеокарта |
+| [mixer-finder-worker](https://github.com/PetarPachev2105/mixer-finder-worker) | тежката работа: тегли песента, разделя глас и музика, намира такт, тон и думи, чисти гласа | машина с видеокарта или Apple чип, колкото искаш на брой |
 
-Nothing stays on the worker but a small cache (`MIXER_CACHE_GB`, default 2).
+Трите не се викат една друга. Свързват ги две общи неща:
 
-## Run
+- **Postgres** (DigitalOcean): песните (`mixer_tracks`), опашката от задачи (`mixer_jobs`) и списъкът с файловете в R2 (`mixer_files`).
+  Сървърът пише задача в опашката, работникът я взима, свършва я и записва резултата.
+- **Cloudflare R2** (bucket `mixer-finder`): всяка песен има папка `mixer/tracks/<id>/` със стемовете (`vocals.flac`, `inst.flac`, ...) и анализите (`meta.json`, `puzzle.json`, `wave.json`, `words.json`).
+  Компютрите държат само малък кеш (`MIXER_CACHE_GB`, 2 GB по подразбиране).
 
-```bash
-./setup.sh   # once: ffmpeg, Python packages (CUDA / CPU / Apple torch), all models, .env from the example
-./run.sh     # the worker, until Ctrl+C   (./run.sh --once: until the queue is empty)
+```
+браузър ──> client ──/api──> server ──задача──> Postgres <──взима── worker(и)
+                               │                                    │
+                               └──────── чете ──> R2 <── пише ──────┘
 ```
 
-Fill `.env` with the R2 keys and the database (`DB_*` from DigitalOcean or `DATABASE_URL`). The same
-values go into mixer-finder-server's `.env`. `DEVICE=auto` picks CUDA, then Apple MPS, then the CPU.
+## Ключове (.env)
 
-## Tools
+Сървърът и работникът ползват едни и същи стойности. Копирай `.env.example` като `.env` и попълни:
 
-- `tools/enqueue.py` - queue YouTube links or names (`--file links.txt`), or re-run the held songs (`--held`)
-- `tools/library.py` - the list of top Bulgarian and world hits as YouTube links
-- `tools/import_old.py` - one time: songs of the old single app into Postgres
+```
+R2_ACCOUNT_ID=...          # Cloudflare R2
+R2_ACCESS_KEY_ID=...
+R2_SECRET_ACCESS_KEY=...
+DB_HOST=...                # DigitalOcean Postgres (или DATABASE_URL=postgresql://...)
+DB_PORT=25060
+DB_USERNAME=doadmin
+DB_PASSWORD=...
+DB_DATABASE=defaultdb
+DB_SSLMODE=require
+```
+
+`.env` никога не влиза в git.
+
+## Сетъп (веднъж на нова машина)
+
+```bash
+git clone git@github.com:PetarPachev2105/mixer-finder-worker.git
+cd mixer-finder-worker
+./setup.sh
+```
+
+`setup.sh` слага ffmpeg и Python (през brew на Mac, apt на Linux), прави `.venv`, инсталира torch
+(CUDA при NVIDIA, CPU на Linux без видеокарта, нормалния с Apple MPS на Mac), пакетите и тегли всички модели:
+Demucs, faster-whisper, BS-RoFormer, Mel-RoFormer karaoke и DeEcho-DeReverb. Накрая прави `.env`, ако го няма.
+
+## Пускане
+
+```bash
+./run.sh                       # работи, докато не го спреш (Ctrl+C)
+./run.sh --once                # докато опашката се изпразни
+./run.sh --kinds=analyze,words # само тези задачи
+```
+
+Може да пуснеш колкото работника искаш на различни машини (лаптоп, MacBook, GPU в DigitalOcean).
+Никога двама не взимат една и съща задача. `DEVICE=auto` избира CUDA, после Apple MPS, после процесора.
+
+## Задачите
+
+| задача | какво прави |
+|---|---|
+| `analyze` | YouTube линк, име или качен файл: стемове, такт, тон, карта на гласа, вълни, думи |
+| `words` | думите с времена (`words.json`) |
+| `roformer` | по-чистият глас на цялата песен (`vocals_rf.flac`) |
+| `clean` | изчистени парчета глас за пъзела (`clean/*.wav`) |
+| `reanalyze` | анализът наново от стемовете (след промяна в анализа) |
+
+## Инструменти
+
+- `tools/enqueue.py "линк или име" ...` или `--file links.txt`: слага песни в опашката
+- `tools/enqueue.py --held`: задържаните песни наново
+- `tools/library.py`: списък с топ хитовете (БГ и световни) като YouTube линкове
+- `tools/models.py`: тегли моделите (setup.sh го пуска)
+- `tools/import_old.py`: еднократно, песните от старото приложение в базата
