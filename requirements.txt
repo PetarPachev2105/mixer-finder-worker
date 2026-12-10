@@ -1,0 +1,14 @@
+# CPU / Apple (MPS) wheels come from PyPI; on an NVIDIA machine install torch from the CUDA index first
+torch>=2.5
+torchaudio>=2.5
+demucs
+librosa
+soundfile
+scipy
+numpy
+faster-whisper
+yt-dlp[default]
+boto3
+psycopg[binary]
+# voice cleaning (clean / roformer jobs); models go to MIXER_SEP/models
+audio-separator[cpu]
