@@ -56,8 +56,22 @@ def path(tid: str, kind: str, seg: tuple[float, float]) -> Path:
     return _dir(tid) / f"{kind}_{seg[0]:.1f}_{seg[1]:.1f}.wav"
 
 
+# whole-song versions made once per song by the roformer / voices jobs: the puzzle cuts lines from them
+WHOLE = {"voc": "vocals_rf.flac", "lead": "lead_rf.flac", "dvoc": "dvoc_rf.flac", "dlead": "dlead_rf.flac"}
+
+
+def whole(tid: str, kind: str) -> Path:
+    return audio.track_dir(tid) / WHOLE[kind]
+
+
+def _has(tid: str, kind: str, seg: tuple[float, float]) -> bool:
+    return store.exists(whole(tid, kind)) or store.exists(path(tid, kind, seg))
+
+
 def find(tid: str, kind: str, t0: float, t1: float) -> tuple[Path, float] | None:
-    """A cleaned file covering [t0, t1] and the source time where it starts."""
+    """A cleaned file covering [t0, t1] (the whole song when it was made) and the source time where it starts."""
+    if store.exists(whole(tid, kind)):
+        return store.fetch(whole(tid, kind)), 0.0
     d = audio.track_dir(tid) / "clean"
     for n in store.listdir(d):
         if not (n.startswith(kind + "_") and n.endswith(".wav")):
@@ -75,11 +89,11 @@ def dereverb_available() -> bool:
 
 
 def _needed(tid: str, seg: tuple[float, float], lead: bool) -> bool:
-    if not store.exists(path(tid, "voc", seg)):
+    if not _has(tid, "voc", seg):
         return True
-    if lead and not store.exists(path(tid, "lead", seg)):
+    if lead and not _has(tid, "lead", seg):
         return True
-    return dereverb_available() and not store.exists(path(tid, "dlead" if lead else "dvoc", seg))
+    return dereverb_available() and not _has(tid, "dlead" if lead else "dvoc", seg)
 
 
 def run_items(items: list, progress=lambda m: None) -> int:
@@ -145,6 +159,12 @@ def _do(batch: list[tuple]) -> None:
             if store.exists(path(tid, "voc", seg)):
                 continue
             t0, t1 = seg
+            if store.exists(whole(tid, "voc")):  # the song's RoFormer voice is made: cut, no model
+                with sf.SoundFile(store.fetch(whole(tid, "voc"))) as fh:
+                    fh.seek(int(t0 * fh.samplerate))
+                    x = fh.read(int((t1 - t0) * fh.samplerate), dtype="float32", always_2d=True)
+                sf.write(path(tid, "voc", seg), x, SR, subtype="FLOAT")
+                continue
             mix = audio.read_stem(tid, "inst", t0, t1 - t0) + audio.read_stem(tid, "vocals", t0, t1 - t0)
             f = td / f"{tid}_{seg[0]:.1f}_{seg[1]:.1f}.wav"
             sf.write(f, mix * HEADROOM, SR, subtype="FLOAT")
@@ -160,7 +180,7 @@ def _do(batch: list[tuple]) -> None:
         # 2) karaoke model on the clean voice -> the main singer only
         jobs = {}
         for tid, seg, lead in batch:
-            if not lead or store.exists(path(tid, "lead", seg)) or not store.exists(path(tid, "voc", seg)):
+            if not lead or _has(tid, "lead", seg) or not store.exists(path(tid, "voc", seg)):
                 continue
             x, _ = sf.read(store.fetch(path(tid, "voc", seg)), dtype="float32", always_2d=True)
             f = td / f"L{tid}_{seg[0]:.1f}_{seg[1]:.1f}.wav"
@@ -178,7 +198,7 @@ def _do(batch: list[tuple]) -> None:
         jobs = {}
         for tid, seg, lead in batch:
             base, out = ("lead", "dlead") if lead else ("voc", "dvoc")
-            if store.exists(path(tid, out, seg)) or not store.exists(path(tid, base, seg)):
+            if _has(tid, out, seg) or not store.exists(path(tid, base, seg)):
                 continue
             x, _ = sf.read(store.fetch(path(tid, base, seg)), dtype="float32", always_2d=True)
             f = td / f"D{tid}_{base}_{seg[0]:.1f}_{seg[1]:.1f}.wav"
@@ -196,3 +216,52 @@ def _do(batch: list[tuple]) -> None:
                 n = min(len(x), len(d))
                 d = d[:n] / HEADROOM
                 sf.write(path(tid, out, seg), d + KEEP_ROOM * (x[:n] - d), SR, subtype="FLOAT")
+
+
+# ---------------------------------------------------------------- the whole song, once
+
+def whole_song(tid: str, progress=lambda m: None) -> list[str]:
+    """lead, dvoc and dlead of the whole song from vocals_rf.flac (next to it), so the puzzle never waits.
+    Returns what was made; the caller uploads the track folder."""
+    made: list[str] = []
+    if not store.exists(whole(tid, "voc")):
+        return made
+    with tempfile.TemporaryDirectory(dir=audio.DATA) as td:
+        td = Path(td)
+
+        def run(model: str, base: str, tag: str) -> tuple[np.ndarray, list[str]]:
+            x, _ = sf.read(store.fetch(whole(tid, base)), dtype="float32", always_2d=True)
+            f = td / f"{tag}.wav"
+            sf.write(f, x * HEADROOM, SR, subtype="FLOAT")
+            outs = _run(model, [f], td).get(str(f))
+            f.unlink(missing_ok=True)
+            if not outs:
+                raise RuntimeError(f"{model} не върна нищо")
+            return x, outs
+
+        def keep(kind: str, y: np.ndarray) -> None:
+            sf.write(whole(tid, kind), np.clip(y, -1.0, 1.0), SR, subtype="PCM_24")
+            made.append(kind)
+
+        if not store.exists(whole(tid, "lead")) and (MODELS / LEAD_MODEL).exists():
+            progress("Главният певец в цялата песен…")
+            _, outs = run(LEAD_MODEL, "voc", "L")
+            o = next((o for o in outs if o.endswith("voc.wav")), None)
+            if o is None:
+                raise RuntimeError("караоке моделът не върна глас")
+            y, _ = sf.read(o, dtype="float32", always_2d=True)
+            keep("lead", y / HEADROOM)
+        if dereverb_available():
+            for base, out in (("voc", "dvoc"), ("lead", "dlead")):
+                if store.exists(whole(tid, out)) or not store.exists(whole(tid, base)):
+                    continue
+                progress("Махам ехото от целия глас…" if base == "voc" else "Махам ехото от главния певец…")
+                x, outs = run(DEREVERB_MODEL, base, "D" + base)
+                dry = next((o for o in outs if o.endswith("dry.wav")), None)
+                if dry is None:
+                    raise RuntimeError("моделът за ехо не върна сух глас")
+                d, _ = sf.read(dry, dtype="float32", always_2d=True)
+                n = min(len(x), len(d))
+                d = d[:n] / HEADROOM
+                keep(out, d + KEEP_ROOM * (x[:n] - d))
+    return made

@@ -11,7 +11,10 @@ Jobs (table mixer_jobs, written by mixer-finder-server or tools/enqueue.py):
             voice map, waves, words -> mixer/tracks/<id>/ in R2 and a row in mixer_tracks
   words     track: words.json (faster-whisper), always heard again
   any job with {"release": true} puts a held song back in the app when it succeeds
-  roformer  track: the cleaner BS-RoFormer voice (vocals_rf.flac), then puzzle.json / venv.npy again
+  roformer  track: the cleaner BS-RoFormer voice (vocals_rf.flac), then puzzle.json / venv.npy again,
+            then the voices below
+  voices    track: from vocals_rf.flac the main singer (lead_rf.flac) and both without echo
+            (dvoc_rf.flac, dlead_rf.flac), so the puzzle only cuts and never waits for a clean job
   clean     {"items": [[track, [t0, t1], lead], ...]}: cleaned voice segments (tracks/<id>/clean/*.wav)
   reanalyze track: the analysis again from the stems (after the analysis code changed)
 Nothing stays on this machine but a small cache (MIXER_CACHE_GB, default 2).
@@ -29,7 +32,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 from mixer import analyze, audio, clean, db, puzzle, store, youtube  # noqa: E402
 
-KINDS = ["clean", "words", "analyze", "roformer", "reanalyze"]
+KINDS = ["clean", "words", "analyze", "roformer", "voices", "reanalyze"]
 STOP_FILE = ROOT / ".stop"  # ./stop.sh makes it: every worker in this folder stops after its song
 _stop = {"asked": False}
 
@@ -112,7 +115,21 @@ def do_roformer(job: dict, progress) -> dict:
     puzzle.prep(tid)
     store.put_dir(d)
     db.bump(tid)
-    return {"track": tid}
+    try:
+        made = clean.whole_song(tid, progress)
+        store.put_dir(d)
+    except Exception as e:  # noqa: BLE001 - the RoFormer voice is kept, the rest is tried again on its own
+        log(f"voices of {tid} failed ({e}), queued again as a voices job")
+        db.enqueue("voices", tid, priority=job.get("priority") or 0)
+        made = []
+    return {"track": tid, "voices": made}
+
+
+def do_voices(job: dict, progress) -> dict:
+    tid = job["track"]
+    made = clean.whole_song(tid, progress)
+    store.put_dir(audio.track_dir(tid))
+    return {"track": tid, "voices": made}
 
 
 def do_clean(job: dict, progress) -> dict:
@@ -130,7 +147,8 @@ def do_reanalyze(job: dict, progress) -> dict:
     return {"track": tid}
 
 
-DO = {"analyze": do_analyze, "words": do_words, "roformer": do_roformer, "clean": do_clean, "reanalyze": do_reanalyze}
+DO = {"analyze": do_analyze, "words": do_words, "roformer": do_roformer, "clean": do_clean, "voices": do_voices,
+      "reanalyze": do_reanalyze}
 
 
 def run_one(kinds: list[str]) -> bool:
