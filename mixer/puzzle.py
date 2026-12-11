@@ -228,7 +228,7 @@ def run_roformer(tid: str, progress=lambda m: None) -> None:
         r = subprocess.run([str(BIN), "-c", "from audio_separator.utils.cli import main; main()", str(src),
                             "-m", "model_bs_roformer_ep_317_sdr_12.9755.ckpt", "--model_file_dir", str(store_models()),
                             "--mdxc_overlap", "2", "--output_dir", td, "--output_format", "FLAC"],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, start_new_session=True)
         if r.returncode != 0:  # the separator's own message, not just "exit status 1"
             raise RuntimeError("RoFormer: " + (r.stderr or r.stdout)[-600:])
         got = [p for p in Path(td).glob("*.flac") if "ocal" in p.name and "nstrum" not in p.name]

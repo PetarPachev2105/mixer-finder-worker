@@ -3,6 +3,8 @@
   python worker.py                  # runs forever
   python worker.py --once           # until the queue is empty
   python worker.py --kinds analyze,words
+Stopping: Ctrl+C once (or ./stop.sh, or SIGTERM) finishes the song in hand and then stops;
+Ctrl+C twice stops at once and puts that job back in the queue. Higher mixer_jobs.priority is taken first.
 
 Jobs (table mixer_jobs, written by mixer-finder-server or tools/enqueue.py):
   analyze   {"query": link or "artist - song"} or {"upload": R2 key, "name": ...}: stems, beat grid, key,
@@ -17,6 +19,7 @@ Nothing stays on this machine but a small cache (MIXER_CACHE_GB, default 2).
 from __future__ import annotations
 
 import os
+import signal
 import sys
 import time
 import traceback
@@ -27,6 +30,19 @@ sys.path.insert(0, str(ROOT))
 from mixer import analyze, audio, clean, db, puzzle, store, youtube  # noqa: E402
 
 KINDS = ["clean", "words", "analyze", "roformer", "reanalyze"]
+STOP_FILE = ROOT / ".stop"  # ./stop.sh makes it: every worker in this folder stops after its song
+_stop = {"asked": False}
+
+
+def _on_signal(sig, frame) -> None:
+    if sig == signal.SIGINT and _stop["asked"]:
+        raise KeyboardInterrupt  # the second Ctrl+C: now
+    _stop["asked"] = True
+    log("stopping after this job (Ctrl+C again: stop now, the job goes back to the queue)")
+
+
+def stopping() -> bool:
+    return _stop["asked"] or STOP_FILE.exists()
 
 
 def log(msg: str) -> None:
@@ -138,6 +154,10 @@ def run_one(kinds: list[str]) -> bool:
         msg = str(e) if isinstance(e, (ValueError, RuntimeError)) else f"{type(e).__name__}: {e}"
         db.finish(job["id"], error=msg[:1000])
         log(f"job {job['id']} FAILED: {msg[:200]}")
+    except KeyboardInterrupt:
+        db.give_back(job["id"])
+        log(f"job {job['id']} back in the queue")
+        raise
     finally:
         try:
             store.trim()
@@ -152,16 +172,22 @@ def main() -> None:
     for a in args:
         if a.startswith("--kinds="):
             kinds = a.split("=", 1)[1].split(",")
+    signal.signal(signal.SIGINT, _on_signal)
+    signal.signal(signal.SIGTERM, _on_signal)
     log(f"worker {db.WORKER} on {audio.device()}, jobs: {', '.join(kinds)}")
     last = 0.0
-    while True:
-        if time.time() - last > 300:
-            db.requeue_stale()
-            last = time.time()
-        if not run_one(kinds):
-            if "--once" in args:
-                return
-            time.sleep(float(os.environ.get("POLL_SECONDS", "2")))
+    try:
+        while not stopping():
+            if time.time() - last > 300:
+                db.requeue_stale()
+                last = time.time()
+            if not run_one(kinds):
+                if "--once" in args:
+                    return
+                time.sleep(float(os.environ.get("POLL_SECONDS", "2")))
+    except KeyboardInterrupt:
+        pass
+    log("stopped")
 
 
 if __name__ == "__main__":

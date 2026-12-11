@@ -97,7 +97,7 @@ def run_items(items: list, progress=lambda m: None) -> int:
 
 def _run(model: str, files: list[Path], out: Path) -> dict[str, list[str]]:
     cmd = ["nice", "-n", "10", str(BIN), "-I", str(WORKER), model, str(MODELS), str(out), *map(str, files)]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, text=True, start_new_session=True)
     res = {}
     for line in r.stdout.splitlines():
         if line.startswith("{"):

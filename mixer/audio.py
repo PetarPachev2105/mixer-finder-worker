@@ -42,7 +42,7 @@ def decode(path: Path, sr: int = SR, start: float | None = None, dur: float | No
     if dur is not None:
         cmd += ["-t", f"{dur:.6f}"]
     cmd += ["-i", str(path), "-f", "f32le", "-ac", "2", "-ar", str(sr), "-"]
-    out = subprocess.run(cmd, capture_output=True)
+    out = subprocess.run(cmd, capture_output=True, start_new_session=True)
     if out.returncode != 0:
         print("ffmpeg:", out.stderr.decode(errors="replace")[:500])
         raise ValueError("Не мога да прочета този файл като аудио. Провери дали не е повреден.")

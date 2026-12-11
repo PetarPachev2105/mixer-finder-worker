@@ -28,7 +28,8 @@ def _js_runtime() -> list[str]:
 def _ytdlp(args: list[str], timeout: int) -> subprocess.CompletedProcess:
     cmd = [sys.executable, "-m", "yt_dlp", "--no-warnings", "--no-playlist", "--playlist-items", "1", *_js_runtime(), *args]
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                              start_new_session=True)
     except subprocess.TimeoutExpired:
         raise ValueError("YouTube не отговори навреме. Опитай пак.")
 

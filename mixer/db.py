@@ -38,11 +38,13 @@ CREATE TABLE IF NOT EXISTS mixer_jobs (
     result    jsonb,
     error     text,
     attempts  int NOT NULL DEFAULT 0,
+    priority  int NOT NULL DEFAULT 0,         -- higher first: 10 a person waits in the app, 0 bulk work
     worker    text,
     created   timestamptz NOT NULL DEFAULT now(),
     started   timestamptz,
     finished  timestamptz
 );
+ALTER TABLE mixer_jobs ADD COLUMN IF NOT EXISTS priority int NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS mixer_jobs_open ON mixer_jobs (status, id);
 CREATE TABLE IF NOT EXISTS mixer_files (
     key       text PRIMARY KEY,               -- R2 key, e.g. mixer/tracks/<id>/vocals.flac
@@ -51,7 +53,8 @@ CREATE TABLE IF NOT EXISTS mixer_files (
 );
 """
 _ready = False
-WORKER = os.environ.get("WORKER_ID") or socket.gethostname()
+WORKER = os.environ.get("WORKER_ID") or f"{socket.gethostname()}-{os.getpid()}"  # one per terminal
+URGENT = 10  # priority of jobs a person waits for in the app; bulk work from tools/ stays at 0
 
 
 def conninfo() -> str:
@@ -138,16 +141,28 @@ def delete_track(tid: str) -> None:
 
 # ---------------------------------------------------------------- jobs
 
-def enqueue(kind: str, track: str | None = None, args: dict | None = None, dedupe: bool = True) -> int:
-    """Queue a job; with dedupe an open job of the same kind for the same track is reused."""
+def enqueue(kind: str, track: str | None = None, args: dict | None = None, dedupe: bool = True,
+            priority: int = 0) -> int:
+    """Queue a job; with dedupe an open job of the same kind for the same track is reused (and raised to priority)."""
     with conn() as c:
         if dedupe and track:
             j = c.execute("SELECT id FROM mixer_jobs WHERE kind=%s AND track=%s AND status IN ('queued','running')",
                           (kind, track)).fetchone()
             if j:
+                c.execute("UPDATE mixer_jobs SET priority = GREATEST(priority, %s) WHERE id=%s", (priority, j["id"]))
                 return j["id"]
-        return c.execute("INSERT INTO mixer_jobs (kind, track, args) VALUES (%s,%s,%s) RETURNING id",
-                         (kind, track, json.dumps(args or {}))).fetchone()["id"]
+        return c.execute("INSERT INTO mixer_jobs (kind, track, args, priority) VALUES (%s,%s,%s,%s) RETURNING id",
+                         (kind, track, json.dumps(args or {}), priority)).fetchone()["id"]
+
+
+def set_priority(ref: str, priority: int) -> int:
+    """A queued job by its id, or every queued job of a track by the track id: number of jobs changed."""
+    with conn() as c:
+        if ref.isdigit():
+            return c.execute("UPDATE mixer_jobs SET priority=%s WHERE id=%s AND status='queued'",
+                             (priority, int(ref))).rowcount
+        return c.execute("UPDATE mixer_jobs SET priority=%s WHERE track=%s AND status='queued'",
+                         (priority, ref)).rowcount
 
 
 def job(jid: int) -> dict | None:
@@ -167,7 +182,7 @@ def claim(kinds: list[str]) -> dict | None:
     with conn() as c:
         with c.transaction():
             j = c.execute("""SELECT * FROM mixer_jobs WHERE status='queued' AND kind = ANY(%s)
-                             ORDER BY CASE kind WHEN 'clean' THEN 0 WHEN 'words' THEN 1 ELSE 2 END, id
+                             ORDER BY priority DESC, CASE kind WHEN 'clean' THEN 0 WHEN 'words' THEN 1 ELSE 2 END, id
                              FOR UPDATE SKIP LOCKED LIMIT 1""", (kinds,)).fetchone()
             if not j:
                 return None
@@ -179,6 +194,13 @@ def claim(kinds: list[str]) -> dict | None:
 def progress(jid: int, msg: str) -> None:
     with conn() as c:
         c.execute("UPDATE mixer_jobs SET progress=%s WHERE id=%s", (msg, jid))
+
+
+def give_back(jid: int) -> None:
+    """The worker was stopped in the middle: the job goes back to the queue now, not after requeue_stale's 2 hours."""
+    with conn() as c:
+        c.execute("""UPDATE mixer_jobs SET status='queued', worker=NULL, started=NULL, progress=NULL,
+                       attempts=GREATEST(attempts - 1, 0) WHERE id=%s AND status='running'""", (jid,))
 
 
 def finish(jid: int, result: dict | None = None, error: str | None = None) -> None:
