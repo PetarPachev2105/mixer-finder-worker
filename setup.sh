@@ -31,10 +31,11 @@ fi
 
 # torch: CUDA build on NVIDIA, CPU build on Linux without a GPU, the normal one (with Apple MPS) on a Mac
 if [[ "$(uname)" != "Darwin" ]]; then
-  if need nvidia-smi; then .venv/bin/pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cu124
-  else .venv/bin/pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu; fi
+  if need nvidia-smi; then .venv/bin/pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+  else .venv/bin/pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu; fi
 fi
-.venv/bin/pip install -q -r requirements.txt
+echo "Python packages (torch is big: several minutes)…"
+.venv/bin/pip install -r requirements.txt
 
 [[ -f .env ]] || { cp .env.example .env; echo "Made .env: fill in the R2 keys and the database (DB_* or DATABASE_URL)."; }
 .venv/bin/python tools/models.py
