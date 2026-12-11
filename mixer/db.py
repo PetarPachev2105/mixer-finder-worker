@@ -8,6 +8,7 @@ import json
 import os
 import socket
 import threading
+import time
 from contextlib import contextmanager
 
 import psycopg
@@ -57,21 +58,26 @@ WORKER = os.environ.get("WORKER_ID") or f"{socket.gethostname()}-{os.getpid()}" 
 URGENT = 10  # priority of jobs a person waits for in the app; bulk work from tools/ stays at 0
 
 
+# TCP keepalives: a home router or a sleeping laptop drops a quiet connection; these keep it open and notice when not
+KEEPALIVE = {"keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 3}
+
+
 def conninfo() -> str:
     """The DB_* settings DigitalOcean gives, or DATABASE_URL, or the local server."""
-    if os.environ.get("DB_HOST"):
-        from psycopg.conninfo import make_conninfo
+    from psycopg.conninfo import make_conninfo
 
+    if os.environ.get("DB_HOST"):
         return make_conninfo(host=os.environ["DB_HOST"], port=os.environ.get("DB_PORT", "5432"),
                              user=os.environ.get("DB_USERNAME"), password=os.environ.get("DB_PASSWORD"),
                              dbname=os.environ.get("DB_DATABASE", "defaultdb"),
-                             sslmode=os.environ.get("DB_SSLMODE", "require"), connect_timeout=10)
+                             sslmode=os.environ.get("DB_SSLMODE", "require"), connect_timeout=10, **KEEPALIVE)
     if os.environ.get("DATABASE_URL"):
-        return os.environ["DATABASE_URL"]
+        return make_conninfo(os.environ["DATABASE_URL"], connect_timeout=10, **KEEPALIVE)
     return "postgresql:///postgres"
 
 
 _local = threading.local()  # one open connection per thread: a new TLS connection to a managed database costs ~1 s
+IDLE = 60.0  # a connection quiet for longer (the worker during a song) is opened again: the network may have dropped it
 
 
 @contextmanager
@@ -79,8 +85,11 @@ def conn():
     global _ready
     env.load()
     c = getattr(_local, "c", None)
+    if c is not None and time.time() - getattr(_local, "used", 0.0) > IDLE:
+        c.close()
     if c is None or c.closed or c.broken:
         c = _local.c = psycopg.connect(conninfo(), row_factory=dict_row, autocommit=True)
+    _local.used = time.time()
     if not _ready:
         c.execute(SCHEMA)
         _ready = True
