@@ -129,6 +129,19 @@ def tracks(status: str | None = "ready") -> list[dict]:
         return c.execute("SELECT * FROM mixer_tracks ORDER BY updated DESC").fetchall()
 
 
+BUSY = ("analyze", "reanalyze", "words")  # while one of these is open the song's files are being remade
+
+
+def ready_tracks() -> list[dict]:
+    """Songs the app may offer: ready, and not in the middle of being analysed again (a RoFormer job does not count:
+    the song works as it is until the cleaner voice is in)."""
+    with conn() as c:
+        return c.execute("""SELECT t.* FROM mixer_tracks t WHERE t.status = 'ready' AND NOT EXISTS
+                              (SELECT 1 FROM mixer_jobs j WHERE j.track = t.id AND j.status IN ('queued','running')
+                               AND j.kind = ANY(%s))
+                            ORDER BY t.updated DESC""", (list(BUSY),)).fetchall()
+
+
 def by_youtube(vid: str) -> dict | None:
     with conn() as c:
         return c.execute("SELECT * FROM mixer_tracks WHERE youtube = %s LIMIT 1", (vid,)).fetchone()
