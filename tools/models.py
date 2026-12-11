@@ -28,9 +28,8 @@ def main() -> None:
     WhisperModel(name, device="cpu", compute_type="int8")
     try:
         from audio_separator.separator import Separator
-    except ImportError:
-        print("audio-separator is not installed: the clean / roformer jobs will not run here")
-        return
+    except ImportError as e:  # it is in requirements.txt: a missing piece here makes every clean / roformer job fail
+        sys.exit(f"audio-separator does not load: {e}")
     from mixer.clean import DEREVERB_MODEL, LEAD_MODEL, MODELS, VOCALS_MODEL
 
     MODELS.mkdir(parents=True, exist_ok=True)
