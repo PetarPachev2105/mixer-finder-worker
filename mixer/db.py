@@ -192,24 +192,6 @@ def job(jid: int) -> dict | None:
         return c.execute("SELECT * FROM mixer_jobs WHERE id = %s", (jid,)).fetchone()
 
 
-def queue_status() -> dict:
-    """What the workers do now and what waits, for the page's status strip."""
-    with conn() as c:
-        running = c.execute("""SELECT j.id, j.kind, j.worker, j.progress, j.priority,
-                                      extract(epoch FROM now() - j.started) AS secs,
-                                      coalesce(t.name, j.args->>'name', j.args->>'query') AS name
-                               FROM mixer_jobs j LEFT JOIN mixer_tracks t ON t.id = j.track
-                               WHERE j.status = 'running' ORDER BY j.started""").fetchall()
-        queued = c.execute("""SELECT kind, count(*) AS n, count(*) FILTER (WHERE priority >= %s) AS urgent
-                              FROM mixer_jobs WHERE status = 'queued' GROUP BY kind""", (URGENT,)).fetchall()
-        row = c.execute("""SELECT extract(epoch FROM now() - max(greatest(started, finished))) AS idle,
-                                  count(*) FILTER (WHERE status = 'failed' AND finished > now() - interval '1 day') AS failed
-                           FROM mixer_jobs""").fetchone()
-    return {"running": [{**r, "secs": round(float(r["secs"] or 0))} for r in running],
-            "queued": {r["kind"]: {"n": r["n"], "urgent": r["urgent"]} for r in queued},
-            "idle_secs": round(float(row["idle"] or 0)), "failed_today": row["failed"]}
-
-
 def open_jobs(kind: str, track: str | None = None) -> list[dict]:
     with conn() as c:
         if track:
