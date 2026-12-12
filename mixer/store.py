@@ -133,6 +133,9 @@ def put_dir(d: Path) -> int:
     return n
 
 
+DOWNLOADS: dict[str, list] = {}  # R2 key -> [bytes so far, size, when it started]
+
+
 def fetch(p: Path) -> Path:
     """The file on disk, downloaded from R2 first when it is not here. Marks it as just used."""
     if p.exists():
@@ -147,7 +150,15 @@ def fetch(p: Path) -> Path:
         if not p.exists():
             p.parent.mkdir(parents=True, exist_ok=True)
             tmp = p.with_name(p.name + ".part")
-            s3().download_file(bucket(), k, str(tmp))
+            DOWNLOADS[k] = [0, sizes(k).get(k, 0), time.time()]  # shown in the page while it comes
+
+            def got(n: int) -> None:
+                DOWNLOADS[k][0] += n
+
+            try:
+                s3().download_file(bucket(), k, str(tmp), Callback=got)
+            finally:
+                DOWNLOADS.pop(k, None)
             tmp.replace(p)
             os.utime(p, (time.time(), OLD))
             trim_later()
