@@ -7,9 +7,10 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
-from . import audio
+from . import audio, env
 
 MAX_SEC = 15 * 60
 _lock = threading.Lock()
@@ -25,8 +26,27 @@ def _js_runtime() -> list[str]:
     return ["--js-runtimes", f"node:{nodes[-1]}"] if nodes else []
 
 
+class Blocked(Exception):
+    """YouTube stopped this machine for a while (the bot check, 429): the video is fine, the job waits."""
+
+
+# YouTube's answers when it throttles an address; they say nothing about the video
+BLOCKED = ("not a bot", "confirm you’re not", "confirm you're not", "http error 429", "too many requests",
+           "rate-limit", "rate limit", "try again later")  # not "sign in to confirm": "...your age" is a real refusal
+
+
+def _cookies() -> list[str]:
+    """Optional: YTDLP_COOKIES (a cookies.txt) or YTDLP_COOKIES_FROM_BROWSER (chrome, safari, firefox)."""
+    f = env.get("YTDLP_COOKIES")
+    if f:
+        return ["--cookies", f]
+    b = env.get("YTDLP_COOKIES_FROM_BROWSER")
+    return ["--cookies-from-browser", b] if b else []
+
+
 def _ytdlp(args: list[str], timeout: int) -> subprocess.CompletedProcess:
-    cmd = [sys.executable, "-m", "yt_dlp", "--no-warnings", "--no-playlist", "--playlist-items", "1", *_js_runtime(), *args]
+    cmd = [sys.executable, "-m", "yt_dlp", "--no-warnings", "--no-playlist", "--playlist-items", "1", *_js_runtime(),
+           *_cookies(), *args]
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
                               start_new_session=True)
@@ -37,6 +57,8 @@ def _ytdlp(args: list[str], timeout: int) -> subprocess.CompletedProcess:
 def _explain(stderr: str) -> str:
     low = stderr.lower()
     print("yt-dlp:", stderr.strip()[-600:])
+    if any(b in low for b in BLOCKED):
+        raise Blocked(stderr.strip().splitlines()[-1][:300] if stderr.strip() else "blocked")
     if "private video" in low or "sign in" in low or "confirm your age" in low or "age-restricted" in low:
         return "Това видео е частно или иска вход в YouTube и не мога да го изтегля."
     if "unavailable" in low or "removed" in low or "not available" in low:
@@ -88,11 +110,15 @@ def lookup(query: str) -> dict:
 
 def download(info: dict, stem: str) -> Path:
     """Download the best audio of a looked-up video to data/uploads/<stem>.<ext>."""
-    out = _ytdlp(
-        ["-f", "bestaudio/best", "--max-filesize", "300M", "-o", str(audio.UPLOADS / f"{stem}.%(ext)s"),
-         "--print", "after_move:filepath", "--no-simulate", info["url"]],
-        timeout=600,
-    )
+    for attempt in range(3):  # YouTube answers a fresh stream link with 403 now and then; the next try passes
+        out = _ytdlp(
+            ["-f", "bestaudio/best", "--max-filesize", "300M", "-o", str(audio.UPLOADS / f"{stem}.%(ext)s"),
+             "--print", "after_move:filepath", "--no-simulate", info["url"]],
+            timeout=600,
+        )
+        if out.returncode == 0 or "http error 403" not in out.stderr.lower():
+            break
+        time.sleep(3 * (attempt + 1))
     lines = [l for l in out.stdout.strip().splitlines() if l.strip()]
     if out.returncode != 0 or not lines or not Path(lines[-1]).exists():
         raise ValueError(_explain(out.stderr))
