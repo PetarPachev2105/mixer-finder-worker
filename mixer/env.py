@@ -5,7 +5,9 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FILES = [ROOT / ".env", Path.home() / "atrim22" / "mashup-lab" / ".env"]  # the second one: the first keys he made
+# Own .env first, then one shared by all mixer-finder repos (~/Projects/mixer-finder/.env),
+# then the first keys he made (only on the old Linux laptop).
+FILES = [ROOT / ".env", ROOT.parent / ".env", Path.home() / "atrim22" / "mashup-lab" / ".env"]
 _done = False
 
 

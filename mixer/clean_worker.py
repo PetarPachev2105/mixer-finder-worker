@@ -1,4 +1,4 @@
-"""Runs inside ~/.cache/atrim22-mix/sepvenv: one model loaded once, many short files.
+"""Runs inside MIXER_SEP/sepvenv (~/.cache/mixer-finder): one model loaded once, many short files.
 
 usage: clean_worker.py <model file> <model dir> <out dir> <wav> [<wav> ...]
 Prints one JSON line per file: {"in": path, "out": [paths]}.

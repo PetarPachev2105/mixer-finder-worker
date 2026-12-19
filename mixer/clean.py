@@ -25,7 +25,9 @@ import soundfile as sf
 from . import audio, store
 
 SR = audio.SR
-SEP = Path(os.environ.get("MIXER_SEP") or Path.home() / ".cache/atrim22-mix")  # audio-separator models (+ its own venv here)
+_OLD_SEP = Path.home() / ".cache/atrim22-mix"  # the name from before the split, still on the Linux laptop
+SEP = Path(os.environ.get("MIXER_SEP") or (_OLD_SEP if _OLD_SEP.exists() and not (Path.home() / ".cache/mixer-finder").exists()
+                                          else Path.home() / ".cache/mixer-finder"))  # audio-separator models (+ its own venv here)
 BIN = SEP / "sepvenv/bin/python" if (SEP / "sepvenv/bin/python").exists() else Path(sys.executable)
 MODELS = SEP / "models"
 VOCALS_MODEL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
